@@ -1,0 +1,26 @@
+{
+  "dds": {
+    "ddsmodule": {
+      "dds": {
+        "domain": 50,
+        "allowlist": [{"name": "*"}],
+        "blocklist": [{"name": "add_blocked_topics_list_here"}]
+      },
+      "topics": {
+        "name": "*",
+        "qos": {"durability": "TRANSIENT_LOCAL", "history-depth": 10}
+      },
+      "ddsenabler": {"initial-publish-wait": 500},
+      "specs": {"threads": 12, "logging": {"stdout": true, "verbosity": "warning"}}
+    },
+    "ngsild": {
+      "topics": {
+        "rt/arise_ergo/operator/ergo_record": {
+          "entityType": "ErgoRecord",
+          "entityId": "urn:ngsi-ld:ErgoRecord:arise_ergo_operator",
+          "attribute": "ergoRecord"
+        }
+      }
+    }
+  }
+}

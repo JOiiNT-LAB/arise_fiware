@@ -85,6 +85,35 @@ resume its own (`PATCH /ngsi-ld/v1/subscriptions/<id>` with `{"isActive": true}`
 well (the tenant comes from `receiverInfo` `fiware-service`). It is meant for quick tests; projects
 should register their own subscriptions.
 
+**Decimal columns.** QuantumLeap creates a table at the first notification and types each column
+from that first value; Orion-LD writes `0.0` as `0`, so a float attribute can become `BIGINT` and
+CrateDB then truncates every later value (63.43 → 63) without an error. Create the table first,
+with its row in QuantumLeap's `doc.md_ets_metadata` (column → `[attribute, NGSI type]`), as ARISE
+Ergo's `fiware/crate_tables.py` does; QuantumLeap still adds the columns it has not seen.
+
+## DDS (Orion-LD's DDS Enabler)
+
+Orion-LD runs with `-wip dds` and [dds/config-dds.json](dds/config-dds.json): its DDS Enabler
+listens on the **FIWARE domain 50** and maps each topic listed under `ngsild.topics` to one
+attribute of one entity (the whole message as the attribute's value). To add a project:
+
+1. add its topics to `ngsild.topics` (entity ids prefixed with the project, e.g.
+   `urn:ngsi-ld:ErgoRecord:arise_ergo_operator`: every project shares the default tenant here),
+   then `docker compose up -d orion`;
+2. publish those topics **directly on domain 50**, e.g. from a second ROS context in the node
+   (ARISE Ergo's `record_publisher`), with Vulcanexus' environment
+   (`/opt/vulcanexus/jazzy/setup.bash`); the rest of the project stays on its own domain;
+3. subscribe QuantumLeap **in the default tenant** (the DDS Enabler has no tenant), with
+   `fiware-service: <tenant>` in `receiverInfo`: the rows still go to `mt<tenant>`.
+
+Publish at a steady rate (one message per sample): the Enabler drops the first samples of a topic
+while it resolves the type, so a topic that only fires on events may never arrive.
+
+Not through a DDS Router: the router forwards the samples but not the type information, and the
+Enabler leaves the attribute `"uninitialized"` (tried with DDS Router 3.5.1, 2026-12-19). Orion-LD
+can also load types from `dds.ngsild.typesDirectory` (`<type>.bin`), but the format of those files
+is not documented.
+
 ## Checking
 
 ```bash

@@ -3,6 +3,11 @@
 #
 # Every service uses the host network, so the ports are fixed:
 #   27017 MongoDB, 1026 Orion-LD, 4200/5432 CrateDB, 8668 QuantumLeap, 3000 Grafana.
+#
+# Over DDS, Orion-LD's DDS Enabler listens on the FIWARE domain 50 (dds/config-dds.json):
+# a project publishes its FIWARE topics there from a second ROS context, keeping its own
+# domain for the rest. Not through a DDS Router: behind one the Enabler never gets the
+# message type (attribute "uninitialized"), see README.md.
 name: arise_fiware
 
 services:
@@ -16,14 +21,17 @@ services:
       - mongodb:/data/db
 
   orion:
-    image: fiware/orion-ld:1.13.0-PRE-1858
+    # 1.14.0: first release whose DDS Enabler (1.2.2) reads the ROS 2 Jazzy types.
+    image: fiware/orion-ld:1.14.0
     container_name: fiware_orion
     privileged: true
     network_mode: host
     ipc: host
     depends_on:
       - mongodb
-    command: -dbhost 127.0.0.1 -logLevel DEBUG -mongocOnly
+    command: -dbhost 127.0.0.1 -logLevel DEBUG -mongocOnly -wip dds -configFile /dds/config-dds.json
+    volumes:
+      - ./dds/config-dds.json:/dds/config-dds.json:ro
 
   crate-db:
     image: crate:5.6.5
