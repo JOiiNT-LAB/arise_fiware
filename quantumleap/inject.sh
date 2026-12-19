@@ -1,218 +1,78 @@
 #!/bin/sh
+# Runs in the background while QuantumLeap starts (custom-init.sh).
+#
+# 1. Creates the subscriptions found in $SUBSCRIPTION_DIR (optional: projects
+#    normally send their own over HTTP, see README.md).
+# 2. Resumes every paused subscription that notifies this QuantumLeap, in the
+#    default tenant and in every tenant Orion-LD knows (/ngsi-ld/ex/v1/tenants). Orion-LD
+#    pauses a subscription after 3 failed notifications, e.g. while QuantumLeap was
+#    down, and never resumes it on its own: data would silently stop reaching CrateDB.
 
-echo "
-========================================================
-
-Starting inject.sh
-
-========================================================
-"
-
-echo "
-========================================================
-
-Checking if automatic subscription is enabled..
-
-========================================================
-"
-
- if [ "$AUTOMATIC_SUBSCRIPTION" != "true" ] ; then
-    echo 'Automatic subscription is disabled'
+if [ "$AUTOMATIC_SUBSCRIPTION" != "true" ]; then
+    echo 'inject.sh: automatic subscription disabled'
     exit 0
 fi
 
-# With network_mode: host (see docker-compose.yml) the service names do not resolve:
-# CRATE_HOST and ORION_HOST are set to 127.0.0.1 there. The defaults match a
-# compose network where the services are reachable by container name.
+# With network_mode: host the service names do not resolve: the compose file sets
+# CRATE_HOST and ORION_HOST to 127.0.0.1.
 CRATE_HOST="${CRATE_HOST:-crate-db}"
 ORION_HOST="${ORION_HOST:-orion}"
+ORION="http://$ORION_HOST:1026/ngsi-ld/v1"
+QL_PORT=8668
+SUBSCRIPTION_DIR="${SUBSCRIPTION_DIR:-/src/ngsi-timeseries-api/src/subscriptions}"
+CONTEXT='"@context": ["https://uri.etsi.org/ngsi-ld/v1/ngsi-ld-core-context.jsonld"]'
 
-echo "
-========================================================
-
-Waiting for CrateDB to start..
-
-========================================================
-"
-
-crate_response=$(curl -s "$CRATE_HOST:4200")
-crate_status=$(echo "$crate_response" | jq '.status')
-
-LOOPS=15
-while [ "$crate_status" -ne 200 ]; do
-
-    echo "
-========================================================
-
-Waiting for CrateDB to start..
-
-========================================================
-"
-
-    sleep 15
-    let LOOPS--
-    if [ $LOOPS -eq 0 ] ; then
-        echo 'CrateDB has not started :( :('
-        exit 1
-    fi
-
-    crate_response=$(curl -s "$CRATE_HOST:4200")
-    crate_status=$(echo "$crate_response" | jq '.status')
-
-done
-
-echo "
-========================================================
-
-CrateDB Started!
-
-========================================================
-"
-
-echo "
-========================================================
-
-Waiting for Orion-LD to start..
-
-========================================================
-"
-
-orion_status=$(curl -s -o /dev/null -w "%{http_code}" "$ORION_HOST:1026/version")
-
-LOOPS=15
-while [ "$orion_status" -ne 200 ]; do
-
-    echo "
-========================================================
-
-Waiting for Orion-LD to start..
-
-========================================================
-    "
-
-    sleep 15
-    let LOOPS--
-    if [ $LOOPS -eq 0 ] ; then
-        echo 'Orion-LD has not started :( :('
-        exit 1
-    fi
-
-        orion_status=$(curl -s -o /dev/null -w "%{http_code}" "$ORION_HOST:1026/version")
-
-done
-
-echo "
-========================================================
-
-Orion-LD Started!
-
-========================================================
-"
-
-echo "
-========================================================
-
-Waiting for QuantumLeap to accept notifications..
-
-========================================================
-"
-# inject.sh runs in the background while app.py starts. Orion-LD pauses a
-# subscription after 3 consecutive failed notifications and never resumes it, so
-# the subscription must not be created or re-activated before QuantumLeap answers.
-LOOPS=15
-until [ "$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8668/version)" = "200" ]; do
-    sleep 4
-    LOOPS=$((LOOPS - 1))
-    if [ $LOOPS -eq 0 ] ; then
-        echo 'QuantumLeap has not started :( :('
-        exit 1
-    fi
-done
-
-echo "
-========================================================
-
-Sending the subscription request..
-
-========================================================
-"
-# Non-recursive: drop .json subscription files directly here, not in subfolders.
-subscription_dir="/src/ngsi-timeseries-api/src/subscriptions"
-
-if ! ls "$subscription_dir"/*.json >/dev/null 2>&1; then
-    echo 'No subscription files found in '"$subscription_dir"' — skipping automatic subscription.'
-    exit 0
-fi
-
-for subscription_file in "$subscription_dir"/*.json; do
-    if [ -e "$subscription_file" ]; then
-        # Optional multi-tenancy: the header is sent only when the file defines a tenant.
-        tenant=$(jq -r '(.notification.endpoint.receiverInfo // [])[] | select(.key == "fiware-service") | .value' "$subscription_file")
-
-        if [ -n "$tenant" ]; then
-            subscription_status=$(curl -s -L -o /dev/null -w "%{http_code}" -X POST "http://$ORION_HOST:1026/ngsi-ld/v1/subscriptions/" \
-            -H 'Content-Type: application/ld+json' \
-            -H "NGSILD-Tenant: $tenant" \
-            -d @"$subscription_file")
-        else
-            subscription_status=$(curl -s -L -o /dev/null -w "%{http_code}" -X POST "http://$ORION_HOST:1026/ngsi-ld/v1/subscriptions/" \
-            -H 'Content-Type: application/ld+json' \
-            -d @"$subscription_file")
-        fi
-
-        # The subscription is stored in MongoDB, so on every restart after the first
-        # Orion answers 409 Conflict: that means it is already in place.
-        if [ "$subscription_status" -eq 201 ] ; then
-            echo "
-========================================================
-
-Subscription sent successfully!
-
-========================================================
-            "
-        elif [ "$subscription_status" -eq 409 ] ; then
-            # Orion-LD sets a subscription to "paused" (isActive false) after 3 failed
-            # notifications, e.g. while QuantumLeap was down, and keeps it paused: data
-            # would silently stop reaching CrateDB. Resume it.
-            subscription_id=$(jq -r '.id' "$subscription_file")
-            if [ -n "$tenant" ]; then
-                tenant_header="NGSILD-Tenant: $tenant"
-            else
-                tenant_header="X-Unused: none"
-            fi
-            is_active=$(curl -s -H "$tenant_header" -H 'Accept: application/json' \
-                "http://$ORION_HOST:1026/ngsi-ld/v1/subscriptions/$subscription_id" | jq -r '.isActive')
-            if [ "$is_active" = "false" ] ; then
-                resume_status=$(curl -s -o /dev/null -w "%{http_code}" -X PATCH \
-                    "http://$ORION_HOST:1026/ngsi-ld/v1/subscriptions/$subscription_id" \
-                    -H 'Content-Type: application/ld+json' -H "$tenant_header" \
-                    -d '{"isActive": true, "@context": ["https://uri.etsi.org/ngsi-ld/v1/ngsi-ld-core-context.jsonld"]}')
-                if [ "$resume_status" -ne 204 ] ; then
-                    echo "Subscription was paused and could not be resumed (HTTP $resume_status) :( :("
-                    exit 1
-                fi
-                echo "
-========================================================
-
-Subscription was paused, resumed it.
-
-========================================================
-                "
-            else
-                echo "
-========================================================
-
-Subscription already exists and is active, nothing to do.
-
-========================================================
-                "
-            fi
-        else
-            echo "Subscription could not be sent (HTTP $subscription_status) :( :("
+wait_for() {  # name url
+    loops=30
+    until [ "$(curl -s -o /dev/null -w '%{http_code}' "$2")" = "200" ]; do
+        loops=$((loops - 1))
+        if [ $loops -eq 0 ]; then
+            echo "inject.sh: $1 did not start"
             exit 1
         fi
-    else
-        echo 'The subscription file could not be find :( :('
-        exit 1
-    fi
+        sleep 5
+    done
+    echo "inject.sh: $1 is up"
+}
+
+wait_for CrateDB "http://$CRATE_HOST:4200"
+wait_for Orion-LD "http://$ORION_HOST:1026/version"
+# The subscriptions must not be created or resumed before QuantumLeap answers:
+# three failed notifications pause them again.
+wait_for QuantumLeap "http://127.0.0.1:$QL_PORT/version"
+
+tenant_header() {  # tenant -> curl header (a harmless one for the default tenant)
+    if [ -n "$1" ]; then echo "NGSILD-Tenant: $1"; else echo "X-Default-Tenant: 1"; fi
+}
+
+for file in "$SUBSCRIPTION_DIR"/*.json; do
+    [ -e "$file" ] || continue
+    tenant=$(jq -r '(.notification.endpoint.receiverInfo // [])[] | select(.key == "fiware-service") | .value' "$file")
+    status=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ORION/subscriptions/" \
+        -H 'Content-Type: application/ld+json' -H "$(tenant_header "$tenant")" -d @"$file")
+    case "$status" in
+        201) echo "inject.sh: created $(jq -r .id "$file")" ;;
+        409) echo "inject.sh: $(jq -r .id "$file") already exists" ;;
+        *)   echo "inject.sh: $file not accepted (HTTP $status)" ;;
+    esac
 done
+
+failed=0
+tenants=$(curl -s -H 'Accept: application/json' "http://$ORION_HOST:1026/ngsi-ld/ex/v1/tenants" | jq -r '.[]?')
+for tenant in "" $tenants; do
+    header=$(tenant_header "$tenant")
+    paused=$(curl -s -H "$header" -H 'Accept: application/json' "$ORION/subscriptions?limit=1000" |
+        jq -r ".[]? | select(.isActive == false and (.notification.endpoint.uri | test(\":$QL_PORT/\"))) | .id")
+    for id in $paused; do
+        status=$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "$ORION/subscriptions/$id" \
+            -H 'Content-Type: application/ld+json' -H "$header" -d "{\"isActive\": true, $CONTEXT}")
+        if [ "$status" = "204" ]; then
+            echo "inject.sh: resumed $id (tenant '${tenant:-default}')"
+        else
+            echo "inject.sh: could not resume $id (HTTP $status)"
+            failed=1
+        fi
+    done
+done
+echo "inject.sh: done"
+exit $failed

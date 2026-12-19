@@ -1,0 +1,73 @@
+# One FIWARE stack for all ARISE projects (ARISE v2, ARISE Ergo v2, ...).
+# Each project registers its own subscriptions and dashboards over HTTP: see README.md.
+#
+# Every service uses the host network, so the ports are fixed:
+#   27017 MongoDB, 1026 Orion-LD, 4200/5432 CrateDB, 8668 QuantumLeap, 3000 Grafana.
+name: arise_fiware
+
+services:
+
+  mongodb:
+    image: mongo:4.4
+    container_name: fiware_mongodb
+    network_mode: host
+    command: --bind_ip_all
+    volumes:
+      - mongodb:/data/db
+
+  orion:
+    image: fiware/orion-ld:1.13.0-PRE-1858
+    container_name: fiware_orion
+    privileged: true
+    network_mode: host
+    ipc: host
+    depends_on:
+      - mongodb
+    command: -dbhost 127.0.0.1 -logLevel DEBUG -mongocOnly
+
+  crate-db:
+    image: crate:5.6.5
+    container_name: fiware_crate
+    network_mode: host
+    command: crate -Cdiscovery.type=single-node -Chttp.cors.allow-origin="*"
+    environment:
+      - CRATE_HEAP_SIZE=2g
+    volumes:
+      - crate:/data
+
+  quantumleap:
+    build: ./quantumleap
+    image: arise_fiware-quantumleap:1.0.0
+    container_name: fiware_quantumleap
+    network_mode: host
+    depends_on:
+      - crate-db
+      - orion
+    environment:
+      - CRATE_HOST=127.0.0.1
+      - ORION_HOST=127.0.0.1
+      - AUTOMATIC_SUBSCRIPTION=true
+    volumes:
+      # Optional: subscription files created at start-up. Projects normally send
+      # their own over HTTP instead (README.md).
+      - ./subscriptions:/src/ngsi-timeseries-api/src/subscriptions:ro
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: fiware_grafana
+    network_mode: host
+    depends_on:
+      - crate-db
+    environment:
+      - GF_INSTALL_PLUGINS=yesoreyeram-infinity-datasource
+    volumes:
+      - grafana:/var/lib/grafana
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+
+volumes:
+  mongodb:
+    name: arise_fiware_mongodb
+  crate:
+    name: arise_fiware_crate
+  grafana:
+    name: arise_fiware_grafana
