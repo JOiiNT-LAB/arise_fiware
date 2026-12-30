@@ -95,7 +95,7 @@ be idempotent):
    `POST /api/dashboards/db` with `overwrite: true`). Panel queries name the table with its schema
    (`FROM mt<tenant>.et<type>`) and use the data source uid `cratedb`.
 
-A complete example is `fiware/register.py` of ARISE Ergo (`arise_ergo` repository).
+A complete example is `register.py` of ARISE Ergo (`arise_ergo` repository).
 
 **Paused subscriptions.** Orion-LD pauses a subscription after three failed notifications (for
 example while QuantumLeap is down) and never resumes it on its own. When QuantumLeap starts,
