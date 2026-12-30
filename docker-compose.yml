@@ -1,5 +1,5 @@
-# One FIWARE stack for all ARISE projects (ARISE v2, ARISE Ergo v2, ...).
-# Each project registers its own subscriptions and dashboards over HTTP: see README.md.
+# One FIWARE stack for several projects. Nothing here belongs to a project: each one registers
+# its own DDS topics, subscriptions and dashboards, see README.md.
 #
 # Every service uses the host network, so the ports are fixed:
 #   27017 MongoDB, 1026 Orion-LD, 4200/5432 CrateDB, 8668 QuantumLeap, 3000 Grafana.
@@ -33,7 +33,8 @@ services:
 
   orion:
     # 1.14.0: first release whose DDS Enabler (1.2.2) reads the ROS 2 Jazzy types.
-    image: fiware/orion-ld:1.14.0
+    build: ./orion
+    image: arise_fiware-orion:1.14.0
     container_name: fiware_orion
     logging: *logging
     privileged: true
@@ -41,9 +42,10 @@ services:
     ipc: host
     depends_on:
       - mongodb
-    command: -ipv4 -localIp 127.0.0.1 -promPort 0 -dbhost 127.0.0.1 -logLevel WARN -mongocOnly -wip dds -configFile /dds/config-dds.json
+    command: -ipv4 -localIp 127.0.0.1 -promPort 0 -dbhost 127.0.0.1 -logLevel WARN -mongocOnly -wip dds
     volumes:
       - ./dds/config-dds.json:/dds/config-dds.json:ro
+      - dds_topics:/dds-topics
 
   crate-db:
     image: crate:5.6.5
@@ -94,6 +96,8 @@ services:
 volumes:
   mongodb:
     name: arise_fiware_mongodb
+  dds_topics:
+    name: arise_fiware_dds_topics
   crate:
     name: arise_fiware_crate
   grafana:

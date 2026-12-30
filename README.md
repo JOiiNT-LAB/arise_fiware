@@ -1,20 +1,20 @@
 # arise_fiware
 
-The FIWARE stack shared by the ARISE projects (ARISE v2, ARISE Ergo v2): one Orion-LD, one
-QuantumLeap, one CrateDB and one Grafana for all of them. Nothing in this repository belongs to a
-project: each project keeps its own subscriptions and dashboards and sends them to the stack over
-HTTP (see [Adding a project](#adding-a-project)).
+The FIWARE stack shared by the ARISE projects: one Orion-LD, one QuantumLeap, one CrateDB and one
+Grafana for all of them. Nothing in this repository belongs to a project: each project keeps its own
+DDS topics, subscriptions and dashboards and registers them in the running stack
+(see [Adding a project](#adding-a-project)).
 
 | Service | Image | Port (127.0.0.1 only) | Container |
 |---|---|---|---|
 | MongoDB | `mongo:4.4` | 27017 | `fiware_mongodb` |
-| Orion-LD | `fiware/orion-ld:1.14.0` | 1026 | `fiware_orion` |
+| Orion-LD | `fiware/orion-ld:1.14.0` + `orion/` | 1026 | `fiware_orion` |
 | CrateDB | `crate:5.6.5` | 4200 (HTTP), 5432 (PostgreSQL) | `fiware_crate` |
 | QuantumLeap | `fiware/quantum-leap:1.0.0` + `quantumleap/` | 8668 | `fiware_quantumleap` |
 | Grafana | `grafana/grafana:13.3.2` | 3000 | `fiware_grafana` |
 
-Data lives in the volumes `arise_fiware_mongodb`, `arise_fiware_crate` and `arise_fiware_grafana`,
-so it survives `docker compose down`.
+Data lives in the volumes `arise_fiware_mongodb`, `arise_fiware_crate`, `arise_fiware_grafana` and
+`arise_fiware_dds_topics` (the DDS topics of the projects), so it survives `docker compose down`.
 
 ## Start and stop
 
@@ -44,7 +44,7 @@ ssh -L 3000:127.0.0.1:3000 <user>@<this PC>
 ```
 
 This does not separate the users of the PC itself. To change Grafana's password (then give it to
-the projects' scripts; ARISE Ergo's `register.py` reads `GRAFANA_AUTH=admin:<password>`):
+the projects' scripts):
 
 ```bash
 docker exec -it fiware_grafana grafana cli admin reset-admin-password <password>
@@ -62,10 +62,6 @@ the schema `doc`. A tenant only sees its own entities and subscriptions.
 
 A project that comes in over [DDS](#dds-orion-lds-dds-enabler) has its entities in the default
 tenant, and only its CrateDB schema is its own.
-
-| Project | Way in | Orion-LD tenant | CrateDB schema |
-|---|---|---|---|
-| ARISE Ergo v2 | DDS | default | `mtarise_ergo` |
 
 ## Adding a project
 
@@ -99,8 +95,7 @@ be idempotent):
    `POST /api/dashboards/db` with `overwrite: true`). Panel queries name the table with its schema
    (`FROM mt<tenant>.et<type>`) and use the data source uid `cratedb`.
 
-ARISE Ergo's script is `fiware/register.py` in the `arise_ergo` repository: copy it as a starting
-point.
+A complete example is `fiware/register.py` of ARISE Ergo (`arise_ergo` repository).
 
 **Paused subscriptions.** Orion-LD pauses a subscription after three failed notifications (for
 example while QuantumLeap is down) and never resumes it on its own. When QuantumLeap starts,
@@ -115,22 +110,38 @@ should register their own subscriptions.
 **Decimal columns.** QuantumLeap creates a table at the first notification and types each column
 from that first value; Orion-LD writes `0.0` as `0`, so a float attribute can become `BIGINT` and
 CrateDB then truncates every later value (63.43 → 63) without an error. Create the table first,
-with its row in QuantumLeap's `doc.md_ets_metadata` (column → `[attribute, NGSI type]`), as ARISE
-Ergo's `fiware/crate_tables.py` does; QuantumLeap still adds the columns it has not seen. That
+with its row in QuantumLeap's `doc.md_ets_metadata` (column → `[attribute, NGSI type]`); QuantumLeap still adds the columns it has not seen. That
 table is internal to QuantumLeap: check this before moving from version 1.0.0.
 
 ## DDS (Orion-LD's DDS Enabler)
 
-Orion-LD runs with `-wip dds` and [dds/config-dds.json](dds/config-dds.json): its DDS Enabler
-listens on the **FIWARE domain 50** and maps each topic listed under `ngsild.topics` to one
-attribute of one entity (the whole message as the attribute's value). To add a project:
+Orion-LD runs with `-wip dds`: its DDS Enabler listens on the **FIWARE domain 50**
+([dds/config-dds.json](dds/config-dds.json)) and maps each registered topic to one attribute of one
+entity (the whole message as the attribute's value). To add a project:
 
-1. add its topics to `ngsild.topics` (entity ids prefixed with the project, e.g.
-   `urn:ngsi-ld:ErgoRecord:arise_ergo_operator`: every project shares the default tenant here),
-   then `docker compose up -d orion`;
+1. register its topics, from the project's own file, at every start:
+
+   ```bash
+   docker exec -i fiware_orion dds-topics <project> < topics.json   # prints changed or unchanged
+   docker restart fiware_orion                                      # only if changed
+   ```
+
+   ```json
+   {
+     "rt/<project>/<topic>": {
+       "entityType": "<Type>",
+       "entityId": "urn:ngsi-ld:<Type>:<project>_<name>",
+       "attribute": "<attribute>"
+     }
+   }
+   ```
+
+   `rt/` is ROS 2's prefix for a topic. The file replaces what the project had registered; `{}` removes
+   it. A malformed file, or a topic of another project, is refused. Orion-LD reads the topics at start
+   only: the restart costs every project about a second of data. Put the project in the entity ids:
+   everybody shares the default tenant here;
 2. publish those topics **directly on domain 50**, e.g. from a second ROS context in the node
-   (ARISE Ergo's `record_publisher`), with Vulcanexus' environment
-   (`/opt/vulcanexus/jazzy/setup.bash`); the rest of the project stays on its own domain;
+   with Vulcanexus' environment (`/opt/vulcanexus/jazzy/setup.bash`); the rest of the project stays on its own domain;
 3. subscribe QuantumLeap **in the default tenant** (the DDS Enabler has no tenant), with
    `fiware-service: <tenant>` in `receiverInfo`: the rows still go to `mt<tenant>`.
 
@@ -146,12 +157,14 @@ is not documented.
 
 ```bash
 curl -s localhost:1026/ngsi-ld/ex/v1/tenants
-# ARISE Ergo (default tenant; another one: -H 'NGSILD-Tenant: <tenant>')
+docker exec fiware_orion sh -c 'tail -n +1 /dds-topics/*.json'       # DDS topics, per project
+# default tenant; another one: -H 'NGSILD-Tenant: <tenant>'
 curl -s 'localhost:1026/ngsi-ld/v1/subscriptions'
-curl -s 'localhost:1026/ngsi-ld/v1/entities/urn:ngsi-ld:ErgoRecord:arise_ergo_operator'
+curl -s 'localhost:1026/ngsi-ld/v1/entities/<entity id>'
 curl -s localhost:4200/_sql -H 'Content-Type: application/json' \
-  -d '{"stmt":"select count(*) from mtarise_ergo.etergorecord"}'
+  -d '{"stmt":"select count(*) from mt<tenant>.et<type>"}'
 docker logs fiware_quantumleap 2>&1 | grep inject.sh
+orion/test.sh     # after changing orion/: dds-topics and the configuration it gives, no stack needed
 ```
 
 `examples/grafana-alerting/` holds Grafana alerting examples (a rule and a Telegram contact point)

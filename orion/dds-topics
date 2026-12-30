@@ -1,0 +1,43 @@
+#!/bin/bash
+# Registers the DDS topics of a project, read from stdin; they replace its previous ones:
+#
+#   docker exec -i fiware_orion dds-topics <project> < topics.json
+#
+#   {"rt/<topic>": {"entityType": "...", "entityId": "urn:ngsi-ld:...", "attribute": "..."}}
+#
+# Prints "changed" (they apply after `docker restart fiware_orion`) or "unchanged". {} removes
+# the project. Refused, with nothing written, if malformed or if a topic is another project's:
+# a bad file would stop Orion-LD for everybody.
+set -euo pipefail
+shopt -s nullglob
+project=${1:-}
+if ! [[ $project =~ ^[a-z0-9_]+$ ]]; then
+    echo "usage: dds-topics <project>   (a-z, 0-9, _), topics as JSON on stdin" >&2
+    exit 2
+fi
+dir=${DDS_TOPICS_DIR:-/dds-topics}
+file=$dir/$project.json
+if ! new=$(jq -eS 'select(type == "object" and all(.[];
+        type == "object" and all(.entityType, .entityId, .attribute; type == "string" and . != "")))'); then
+    echo "dds-topics: not an object of topic -> entityType, entityId, attribute" >&2
+    exit 1
+fi
+for other in "$dir"/*.json; do
+    [ "$other" = "$file" ] && continue
+    taken=$(jq -r --argjson new "$new" 'keys - (keys - ($new | keys)) | join(", ")' "$other")
+    if [ -n "$taken" ]; then
+        echo "dds-topics: already registered by $(basename "$other" .json): $taken" >&2
+        exit 1
+    fi
+done
+if [ "$new" = "$(cat "$file" 2>/dev/null || echo '{}')" ]; then
+    echo unchanged
+    exit
+fi
+if [ "$new" = '{}' ]; then
+    rm -f "$file"
+else
+    echo "$new" > "$file.tmp"
+    mv "$file.tmp" "$file"
+fi
+echo changed
