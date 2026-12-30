@@ -24,8 +24,7 @@ docker compose stop
 ```
 
 Every service uses the host network, so the ports above are fixed: only one FIWARE stack can run on
-a machine. Stop any other one first (for example the stack built into `arise_ergo_dckr` v1, whose
-containers are named `orion`, `mongodb`, `crate-db`, `quantumleap`, `grafana`).
+a machine. Stop any other one first.
 
 The logs are limited to 3 files of 10 MB per service, at level WARN: QuantumLeap's INFO would
 write the data itself to the log.
@@ -57,7 +56,7 @@ DDS is not covered: the DDS Enabler and the nodes that publish on domain 50 use 
 
 A project that writes to Orion-LD over HTTP does it in its own NGSI-LD tenant: the `NGSILD-Tenant: <tenant>` header on every
 request to Orion-LD. QuantumLeap stores the entities of tenant `<tenant>` in the CrateDB schema
-`mt<tenant>` (entity type `ErgoData` → table `mt<tenant>.etergodata`); the default tenant goes to
+`mt<tenant>` (entity type `<Type>` → table `mt<tenant>.et<type>`, in lower case); the default tenant goes to
 the schema `doc`. A tenant only sees its own entities and subscriptions.
 
 A project that comes in over [DDS](#dds-orion-lds-dds-enabler) has its entities in the default
