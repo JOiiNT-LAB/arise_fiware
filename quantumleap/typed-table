@@ -1,0 +1,107 @@
+#!/usr/bin/env python
+"""Creates the CrateDB table of an entity type before QuantumLeap does, with the types given.
+
+    docker exec -i fiware_quantumleap typed-table < table.json
+
+    {"tenant": "<tenant>", "type": "<Type>",
+     "attributes": {"<attribute>": "DOUBLE PRECISION", "<object>": {"<field>": "TEXT", ...}}}
+
+QuantumLeap types a column from the first value it gets, and Orion-LD writes 0.0 as 0: a decimal
+attribute can become BIGINT, and CrateDB then truncates 63.43 to 63 without an error. The types
+are CrateDB's, those of TYPES. Idempotent: an existing table keeps its data and gets the columns
+it lacks; one with integers where decimals are asked for is only reported.
+"""
+
+import json
+import os
+import re
+import sys
+
+import requests
+
+CRATE = f"http://{os.environ.get('CRATE_HOST', 'crate-db')}:4200/_sql"
+# CrateDB type -> the NGSI type QuantumLeap notes for it
+TYPES = {"DOUBLE PRECISION": "Number", "INTEGER": "Integer", "BIGINT": "Integer",
+         "TEXT": "Text", "BOOLEAN": "Boolean"}
+# As QuantumLeap 1.0.0 makes them (sql_translator.py): its own columns, and doc.md_ets_metadata,
+# where it looks up which attribute each column holds. Check with test.sh before changing version.
+QL_COLUMNS = ('"entity_id" TEXT, "entity_type" TEXT, "time_index" TIMESTAMP WITH TIME ZONE, '
+              '"fiware_servicepath" TEXT, "__original_ngsi_entity__" OBJECT(DYNAMIC), '
+              '"instanceid" TEXT')
+QL_ATTRS = {"entity_id": ["id", "Text"], "entity_type": ["type", "Text"],
+            "time_index": ["time_index", "DateTime"]}
+
+
+def sql(stmt, *args):
+    r = requests.post(CRATE, json={"stmt": stmt, "args": args}, timeout=30)
+    if r.status_code != 200:
+        sys.exit(f"typed-table: CrateDB: {r.text}")
+    return r.json()["rows"]
+
+
+def name(text):
+    """The names go into SQL statements: letters, digits and _ only."""
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", text):
+        sys.exit(f"typed-table: name not accepted: {text!r}")
+    return text
+
+
+def ctype(spec):
+    if isinstance(spec, dict) and spec:
+        return "OBJECT(DYNAMIC) AS (%s)" % ", ".join(
+            f'"{name(k)}" {ctype(v)}' for k, v in spec.items())
+    if isinstance(spec, str) and spec in TYPES:
+        return spec
+    sys.exit(f"typed-table: type not accepted: {spec!r} (an object or one of {', '.join(TYPES)})")
+
+
+def leaves(spec, path):
+    """[(column name in information_schema, type)]"""
+    if isinstance(spec, dict):
+        return [leaf for k, v in spec.items() for leaf in leaves(v, f"{path}['{k}']")]
+    return [(path, spec)]
+
+
+def main():
+    try:
+        asked = json.load(sys.stdin)
+        schema, table = f"mt{name(asked['tenant'].lower())}", f"et{name(asked['type'].lower())}"
+        attributes = {name(a): spec for a, spec in asked["attributes"].items()}
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        sys.exit(f"typed-table: tenant, type and attributes expected as JSON on stdin ({e!r})")
+    columns = ", ".join(f'"{a.lower()}" {ctype(spec)}' for a, spec in attributes.items())
+    full = f'"{schema}"."{table}"'
+
+    sql('CREATE TABLE IF NOT EXISTS "doc"."md_ets_metadata" '
+        '("table_name" TEXT PRIMARY KEY, "entity_attrs" OBJECT(DYNAMIC))')
+    there = dict(sql("SELECT column_name, data_type FROM information_schema.columns "
+                     "WHERE table_schema = ? AND table_name = ?", schema, table))
+    if not there:
+        attrs = {a.lower(): [a, TYPES.get(spec, "StructuredValue") if isinstance(spec, str)
+                             else "StructuredValue"] for a, spec in attributes.items()}
+        sql(f"CREATE TABLE {full} ({QL_COLUMNS}, {columns})")
+        # A row left by a dropped table would hide these columns from QuantumLeap.
+        sql('DELETE FROM "doc"."md_ets_metadata" WHERE table_name = ?', full)
+        sql('INSERT INTO "doc"."md_ets_metadata" (table_name, entity_attrs) VALUES (?, ?)',
+            full, {**QL_ATTRS, **attrs})
+        sql('REFRESH TABLE "doc"."md_ets_metadata"')
+        print(f"table {full}: created")
+        return
+
+    asked = [leaf for a, spec in attributes.items() for leaf in leaves(spec, a.lower())]
+    wrong = [c for c, t in asked
+             if t == "DOUBLE PRECISION" and there.get(c, "double precision") != "double precision"]
+    if wrong:
+        print(f"table {full}: {len(wrong)} columns are not decimal (e.g. {wrong[0]} is "
+              f"{there[wrong[0]]}): values are truncated. Drop the table to recreate it (its "
+              f"history is lost)", file=sys.stderr)
+    # A missing attribute (no "[") is left to QuantumLeap, which must note it in its metadata.
+    missing = [(c, t) for c, t in asked if c not in there and "[" in c]
+    for column, t in missing:
+        top, _, rest = column.partition("[")
+        sql(f'ALTER TABLE {full} ADD COLUMN "{top}"[{rest} {t}')
+    print(f"table {full}: exists" + (f", added {', '.join(c for c, _ in missing)}" if missing else ""))
+
+
+if __name__ == "__main__":
+    main()

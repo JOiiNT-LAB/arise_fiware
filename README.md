@@ -109,9 +109,29 @@ should register their own subscriptions.
 
 **Decimal columns.** QuantumLeap creates a table at the first notification and types each column
 from that first value; Orion-LD writes `0.0` as `0`, so a float attribute can become `BIGINT` and
-CrateDB then truncates every later value (63.43 → 63) without an error. Create the table first,
-with its row in QuantumLeap's `doc.md_ets_metadata` (column → `[attribute, NGSI type]`); QuantumLeap still adds the columns it has not seen. That
-table is internal to QuantumLeap: check this before moving from version 1.0.0.
+CrateDB then truncates every later value (63.43 → 63) without an error. A project with decimals asks
+for its table first, before the subscription:
+
+```bash
+docker exec -i fiware_quantumleap typed-table < table.json
+```
+
+```json
+{
+  "tenant": "<tenant>",
+  "type": "<Type>",
+  "attributes": {
+    "<attribute>": "DOUBLE PRECISION",
+    "<object attribute>": {"<field>": "DOUBLE PRECISION", "<field>": "TEXT"}
+  }
+}
+```
+
+Types: `DOUBLE PRECISION`, `INTEGER`, `BIGINT`, `TEXT`, `BOOLEAN`, or an object of them, at any depth. The table
+is `mt<tenant>.et<type>`, in lower case. It can run at every start: an existing table keeps its data
+and gets the fields it lacks; columns already created as integers are only reported. Attributes not
+listed are still added by QuantumLeap. How QuantumLeap notes its columns is internal to version 1.0.0:
+`quantumleap/test.sh` tells if another version still works.
 
 ## DDS (Orion-LD's DDS Enabler)
 
@@ -164,7 +184,10 @@ curl -s 'localhost:1026/ngsi-ld/v1/entities/<entity id>'
 curl -s localhost:4200/_sql -H 'Content-Type: application/json' \
   -d '{"stmt":"select count(*) from mt<tenant>.et<type>"}'
 docker logs fiware_quantumleap 2>&1 | grep inject.sh
-orion/test.sh     # after changing orion/: dds-topics and the configuration it gives, no stack needed
+
+# After changing orion/ or quantumleap/, or their versions (in throwaway containers):
+orion/test.sh
+quantumleap/test.sh
 ```
 
 `examples/grafana-alerting/` holds Grafana alerting examples (a rule and a Telegram contact point)
