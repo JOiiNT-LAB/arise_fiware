@@ -5,13 +5,13 @@ QuantumLeap, one CrateDB and one Grafana for all of them. Nothing in this reposi
 project: each project keeps its own subscriptions and dashboards and sends them to the stack over
 HTTP (see [Adding a project](#adding-a-project)).
 
-| Service | Image | Port (host network) | Container |
+| Service | Image | Port (127.0.0.1 only) | Container |
 |---|---|---|---|
 | MongoDB | `mongo:4.4` | 27017 | `fiware_mongodb` |
-| Orion-LD | `fiware/orion-ld:1.13.0-PRE-1858` | 1026 | `fiware_orion` |
+| Orion-LD | `fiware/orion-ld:1.14.0` | 1026 | `fiware_orion` |
 | CrateDB | `crate:5.6.5` | 4200 (HTTP), 5432 (PostgreSQL) | `fiware_crate` |
 | QuantumLeap | `fiware/quantum-leap:1.0.0` + `quantumleap/` | 8668 | `fiware_quantumleap` |
-| Grafana | `grafana/grafana:latest` (tested with 13.3.2) | 3000 | `fiware_grafana` |
+| Grafana | `grafana/grafana:13.3.2` | 3000 | `fiware_grafana` |
 
 Data lives in the volumes `arise_fiware_mongodb`, `arise_fiware_crate` and `arise_fiware_grafana`,
 so it survives `docker compose down`.
@@ -27,28 +27,55 @@ Every service uses the host network, so the ports above are fixed: only one FIWA
 a machine. Stop any other one first (for example the stack built into `arise_ergo_dckr` v1, whose
 containers are named `orion`, `mongodb`, `crate-db`, `quantumleap`, `grafana`).
 
+The logs are limited to 3 files of 10 MB per service, at level WARN: QuantumLeap's INFO would
+write the data itself to the log.
+
 Grafana: <http://localhost:3000>, `admin` / `admin` the first time. The data source `CrateDB`
 (uid `cratedb`) is provisioned; the Infinity plugin is installed at start-up (needs the network).
 
+## Access
+
+The services have no password (Grafana's is the default one) and hold data about people, so they
+listen on `127.0.0.1`: only programs on the same PC reach them. To see Grafana from another PC,
+open a tunnel there, then <http://localhost:3000>:
+
+```bash
+ssh -L 3000:127.0.0.1:3000 <user>@<this PC>
+```
+
+This does not separate the users of the PC itself. To change Grafana's password (then give it to
+the projects' scripts; ARISE Ergo's `register.py` reads `GRAFANA_AUTH=admin:<password>`):
+
+```bash
+docker exec -it fiware_grafana grafana cli admin reset-admin-password <password>
+```
+
+DDS is not covered: the DDS Enabler and the nodes that publish on domain 50 use the network
+(DDS discovery is multicast), without encryption.
+
 ## Tenants
 
-Each project writes to its own NGSI-LD tenant: the `NGSILD-Tenant: <tenant>` header on every
+A project that writes to Orion-LD over HTTP does it in its own NGSI-LD tenant: the `NGSILD-Tenant: <tenant>` header on every
 request to Orion-LD. QuantumLeap stores the entities of tenant `<tenant>` in the CrateDB schema
 `mt<tenant>` (entity type `ErgoData` → table `mt<tenant>.etergodata`); the default tenant goes to
 the schema `doc`. A tenant only sees its own entities and subscriptions.
 
-| Project | Tenant | CrateDB schema |
-|---|---|---|
-| ARISE Ergo v2 | `arise_ergo` | `mtarise_ergo` |
+A project that comes in over [DDS](#dds-orion-lds-dds-enabler) has its entities in the default
+tenant, and only its CrateDB schema is its own.
+
+| Project | Way in | Orion-LD tenant | CrateDB schema |
+|---|---|---|---|
+| ARISE Ergo v2 | DDS | default | `mtarise_ergo` |
 
 ## Adding a project
 
-A project needs three things, all over HTTP, from a script of its own run at every start (it must
+A project needs three things, from a script of its own run at every start (it must
 be idempotent):
 
-1. **Its entities in Orion-LD**, in its tenant (`POST /ngsi-ld/v1/entityOperations/upsert`, header
+1. **Its entities in Orion-LD**: over [DDS](#dds-orion-lds-dds-enabler), or over HTTP in its
+   tenant (`POST /ngsi-ld/v1/entityOperations/upsert`, header
    `NGSILD-Tenant`).
-2. **A subscription to QuantumLeap**, created in the same tenant, so the entities reach CrateDB:
+2. **A subscription to QuantumLeap**, created in the same tenant as the entities, so the entities reach CrateDB:
 
    ```json
    {
@@ -89,7 +116,8 @@ should register their own subscriptions.
 from that first value; Orion-LD writes `0.0` as `0`, so a float attribute can become `BIGINT` and
 CrateDB then truncates every later value (63.43 → 63) without an error. Create the table first,
 with its row in QuantumLeap's `doc.md_ets_metadata` (column → `[attribute, NGSI type]`), as ARISE
-Ergo's `fiware/crate_tables.py` does; QuantumLeap still adds the columns it has not seen.
+Ergo's `fiware/crate_tables.py` does; QuantumLeap still adds the columns it has not seen. That
+table is internal to QuantumLeap: check this before moving from version 1.0.0.
 
 ## DDS (Orion-LD's DDS Enabler)
 
@@ -118,9 +146,11 @@ is not documented.
 
 ```bash
 curl -s localhost:1026/ngsi-ld/ex/v1/tenants
-curl -s -H 'NGSILD-Tenant: arise_ergo' 'localhost:1026/ngsi-ld/v1/subscriptions'
-curl -s -H 'NGSILD-Tenant: arise_ergo' 'localhost:1026/ngsi-ld/v1/entities?type=ErgoData'
-curl -s -XPOST localhost:4200/_sql -d '{"stmt":"select count(*) from mtarise_ergo.etergodata"}'
+# ARISE Ergo (default tenant; another one: -H 'NGSILD-Tenant: <tenant>')
+curl -s 'localhost:1026/ngsi-ld/v1/subscriptions'
+curl -s 'localhost:1026/ngsi-ld/v1/entities/urn:ngsi-ld:ErgoRecord:arise_ergo_operator'
+curl -s localhost:4200/_sql -H 'Content-Type: application/json' \
+  -d '{"stmt":"select count(*) from mtarise_ergo.etergorecord"}'
 docker logs fiware_quantumleap 2>&1 | grep inject.sh
 ```
 

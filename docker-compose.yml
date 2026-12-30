@@ -8,15 +8,26 @@
 # a project publishes its FIWARE topics there from a second ROS context, keeping its own
 # domain for the rest. Not through a DDS Router: behind one the Enabler never gets the
 # message type (attribute "uninitialized"), see README.md.
+#
+# The services have no password (Grafana: admin/admin) and hold data about people, so they
+# all listen on 127.0.0.1 only. From another PC: an SSH tunnel, see README.md.
 name: arise_fiware
+
+# Docker keeps the logs without a limit by default.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
 
   mongodb:
     image: mongo:4.4
     container_name: fiware_mongodb
+    logging: *logging
     network_mode: host
-    command: --bind_ip_all
+    command: --bind_ip 127.0.0.1
     volumes:
       - mongodb:/data/db
 
@@ -24,20 +35,22 @@ services:
     # 1.14.0: first release whose DDS Enabler (1.2.2) reads the ROS 2 Jazzy types.
     image: fiware/orion-ld:1.14.0
     container_name: fiware_orion
+    logging: *logging
     privileged: true
     network_mode: host
     ipc: host
     depends_on:
       - mongodb
-    command: -dbhost 127.0.0.1 -logLevel DEBUG -mongocOnly -wip dds -configFile /dds/config-dds.json
+    command: -ipv4 -localIp 127.0.0.1 -promPort 0 -dbhost 127.0.0.1 -logLevel WARN -mongocOnly -wip dds -configFile /dds/config-dds.json
     volumes:
       - ./dds/config-dds.json:/dds/config-dds.json:ro
 
   crate-db:
     image: crate:5.6.5
     container_name: fiware_crate
+    logging: *logging
     network_mode: host
-    command: crate -Cdiscovery.type=single-node -Chttp.cors.allow-origin="*"
+    command: crate -Cdiscovery.type=single-node -Cnetwork.host=127.0.0.1
     environment:
       - CRATE_HEAP_SIZE=2g
     volumes:
@@ -47,6 +60,7 @@ services:
     build: ./quantumleap
     image: arise_fiware-quantumleap:1.0.0
     container_name: fiware_quantumleap
+    logging: *logging
     network_mode: host
     depends_on:
       - crate-db
@@ -55,18 +69,23 @@ services:
       - CRATE_HOST=127.0.0.1
       - ORION_HOST=127.0.0.1
       - AUTOMATIC_SUBSCRIPTION=true
+      - GUNICORN_CMD_ARGS=--bind 127.0.0.1:8668
+      # INFO writes every notification, i.e. the data itself, to the log.
+      - LOGLEVEL=WARNING
     volumes:
       # Optional: subscription files created at start-up. Projects normally send
       # their own over HTTP instead (README.md).
       - ./subscriptions:/src/ngsi-timeseries-api/src/subscriptions:ro
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.3.2
     container_name: fiware_grafana
+    logging: *logging
     network_mode: host
     depends_on:
       - crate-db
     environment:
+      - GF_SERVER_HTTP_ADDR=127.0.0.1
       - GF_INSTALL_PLUGINS=yesoreyeram-infinity-datasource
     volumes:
       - grafana:/var/lib/grafana
